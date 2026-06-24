@@ -1,182 +1,125 @@
-# Multimodal LLM Paper-Trading Data Tool
+# Quant Trading Research Framework
 
-A private, zero-cost research pipeline. It is really a **data-scraping and
-feature-extraction tool**, not a live trader. It turns price history and news
-into a labelled CSV (`data/trades_log.csv`) that you can train an explainable
-Random Forest on.
+A from-scratch quantitative research framework that designs, validates, and combines systematic trading strategies under a strict anti-overfitting discipline. Every candidate signal has to clear the same statistical gate before it earns a place in the portfolio, and most do not.
 
-The design follows two phases:
+The headline deliverable is a multi-strategy book that matches the long-run return of the S&P 500 at roughly half to one-third of the drawdown, with a markedly higher Sharpe ratio, validated out-of-sample with bootstrap confidence intervals.
 
-1. **Phase 1 (data generation).** Gemini acts as a *deterministic linguistic
-   feature extractor*, not a decision-maker. It reads headlines and returns only
-   integer word-counts (confident words, hesitant words, shock events) plus a
-   sentiment label, forced into shape with a Pydantic schema. Deterministic
-   technical features come straight from the price data. The label
-   (`target_hit`) comes from what the price *actually did* next, so it is
-   ground truth, not an opinion.
-2. **Phase 2 (rule extraction).** A Random Forest learns which feature values
-   and thresholds actually preceded a winning move, and reports them in plain
-   feature-importance and hit-rate-by-threshold tables.
+The project began as a single LLM news-feature experiment and grew into a library of independent "books" (separate alpha sources) plus a universal validation harness that decides what is real and what is noise.
 
-## How it works
+## Headline results
+
+The validated product is an inverse-volatility combination of an equity-momentum book, a volatility-risk-premium book, and a strong-cluster insider book. Numbers below are from the framework's own backtests over the stated windows.
+
+| Strategy and window | CAGR | Sharpe | Max drawdown |
+| --- | --- | --- | --- |
+| Multi-book combine, equity + VRP + insider (2018-2023, out-of-sample validated) | +11.3% | 1.49 | -11.4% |
+| Equity + VRP core (long-run, robust across configs) | ~8-12% | 1.3-1.4 | under 25% |
+| Composite equity book (2006-2023 backtest) | +9.9% | 0.94 | -16.5% |
+| S&P 500 buy and hold (long-run reference) | ~10% | ~0.5-0.6 | up to -56% (2008) |
+
+Read this as a risk-adjusted result. Over the tested windows the combine delivered S&P-like returns while cutting the worst-case drawdown from the index's -56% (2008) down to the -11% to -17% range, which is where the higher Sharpe comes from. The edge is in drawdown control and consistency rather than raw return in any single year. In a strong bull run such as 2022-2026 the S&P's raw return (Sharpe near 1.2 in that window) can exceed the book's, so this is not a promise to beat the index every year.
+
+Honest framing on the moonshot. The original stretch goal was 10% per quarter (about 46% per year). That target was not reached and does not appear reachable from the data and execution available to this project at survivable risk. What is reached is a genuine, validated, risk-adjusted edge, with quarterly returns averaging roughly +2 to +2.9%, up-quarters near +3.9%, down-quarters near -3.2%, and about 85% of quarters positive.
+
+## Why the results are credible: the gate
+
+The most important file in the repository is `gate.py`. It is a universal decision gate that every signal must pass, and it is deliberately hard to pass.
+
+For a cross-sectional signal it measures the information coefficient against forward returns. For a return stream it measures the Sharpe ratio. In both cases it adds a bootstrap confidence interval, a sub-period stability check (the edge must survive in independent slices of history, not just on average), and a seed-sensitivity check to catch results that depend on a lucky random draw. A self-test confirms the gate passes a planted real signal and fails pure noise.
+
+This discipline is the whole point. Most candidate ideas were killed by the gate, which is why the few that survived are trustworthy rather than curve-fit.
+
+## The book stack
+
+Each book is an independent, economically-motivated source of return. They are combined by inverse volatility so no single book dominates.
+
+| Book | What it harvests | Status |
+| --- | --- | --- |
+| Equity momentum | Cross-sectional 12-1 momentum composite with an overnight-reversal screen, on a point-in-time universe | Core, robust |
+| Volatility risk premium | Selling defined-risk put spreads to harvest the gap between implied and realized vol | Core, robust across 27 configs |
+| Strong-cluster insider | Long names with 4+ insiders buying in a 7-day window, market-neutral vs SPY | Diversifier, -0.37 correlation to momentum, lifts combine Sharpe 1.36 to 1.49 |
+| Post-earnings drift (PEAD) | Market-neutral drift after earnings surprises | Optional, strong in-sample, faded out-of-sample |
+
+The insider book is a good example of the method working. It first looked dead (noisy negative median), which traced to poor small-cap price data. On clean liquid-name prices the sign flipped positive, and a dose-response test confirmed it is real, the abnormal return rises monotonically with the number of insiders buying (+0.73% at 2+ insiders up to +2.23% at 4+). It is low-frequency and modest on its own, but its negative correlation to momentum makes it a genuine diversifier.
+
+## What did not work, and why that matters
+
+Reporting the failures is part of the credibility. The following were tested and ruled out or capped.
+
+Machine learning on daily price and news data did not produce a durable cross-sectional edge. Leverage cannot lift the geometric return past about 13% because of financing cost and the volatility drag (variance penalty), so it trades return for ruinous drawdown rather than compounding faster. Crypto trend, carry, and intraday breadth books all failed the gate. Macro and CPI timing and monthly news-sentiment signals did not survive sub-period stability.
+
+These are documented in full in the research log so the dead ends are not re-walked.
+
+## Repository structure
+
+Documentation, launchers, and archived scratch work live in their own folders. The strategy modules stay flat in the root because they import each other by name. Grouped by role:
 
 ```
- price history (yfinance) ─┐
-                           ├─► technical features ─┐
- news source ──────────────┘                       ├─► trades_log.csv ─► Random Forest
-   - mock / Kaggle / FNSPID CSV                     │
-   - Alpha Vantage (by date range)   ─► Gemini ─────┘
-   - yfinance current headlines         word-counts
-                                                     ▲
-                          forward price move ────────┘  (target_hit label)
-```
+Validation and combination
+  gate.py                 universal signal gate (bootstrap CI, sub-period, seed stability)
+  combine_engine.py       inverse-volatility combination of books
+  deploy_sizer.py         leverage-to-drawdown sizing and book loader
 
-Every news source is normalised to `headline, date, stock` and funnelled through
-one aligner. The aligner only emits a row once enough future price data exists to
-label it, so there is never a look-ahead leak.
+Equity momentum core
+  unified_prices.py       adjusted price builder
+  wide_universe_pit.py    point-in-time universe (survivorship-bias correction)
+  composite_strategy.py   momentum composite signal
+  stacked_strategy.py     stacked book with vol targeting
+  live_signal.py          deployable monthly picks generator
+
+Books (alpha sources)
+  vrp_book.py             volatility-risk-premium harvest
+  vrp_robust.py           VRP robustness sweep
+  pead_neutral.py         market-neutral post-earnings drift
+  insider_strong_book.py  strong-cluster insider diversifier
+  edgar345.py             SEC Form 345 bulk insider-purchase pipeline
+  crypto_trend.py         crypto time-series momentum (tested, parked)
+  trend_book.py           time-series momentum
+
+Data pipelines
+  data_ingest.py          price and news ingestion
+  fnspid.py               FNSPID local dataset loader
+  fundamentals.py         fundamentals fetch and features
+  build_pit_cache.py      point-in-time cache builder
+
+Experiments and analysis
+  barbell_experiment.py   core + aggressive-sleeve risk/return frontier
+  evaluate.py             out-of-sample evaluation harness
+  walkforward.py          walk-forward testing
+
+docs/                     project documentation
+  DEPLOYMENT.md           how to run the live book
+  ROADMAP_10PCT.md        the return-target roadmap and analysis
+  options_strategy_design.md   options and VRP design notes
+  HANDOFF.md, NEXT_STEPS.md    working notes
+data/strategy_log.md      full chronological research log (46 steps)
+launchers/                Windows .bat run scripts
+archive/                  superseded diagnostic and scratch scripts
+```
 
 ## Quick start
 
 ```bash
 pip install -r requirements.txt
-cp .env.example .env        # then put your real keys in .env
-python main.py demo         # offline end-to-end test, no keys or network needed
+cp .env.example .env          # then put your real keys in .env (never commit this file)
+
+python gate.py                # self-test: confirms the gate passes signal, fails noise
+python barbell_experiment.py  # core + aggressive-sleeve frontier (needs the data caches)
+python live_signal.py         # generate the current monthly equity picks
 ```
 
-`demo` runs the whole pipeline on synthetic data and trains a model, so you can
-confirm the plumbing before spending any API calls. The numbers are meaningless
-(random data) but they prove every stage works.
+The gate self-test runs with no keys or data and confirms the core machinery works. The book and experiment scripts need the data caches described below.
 
-Then, on your own machine (which has internet, unlike a sandbox):
+## Data and keys
 
-```bash
-python main.py backtest     # thousands of technical-only rows from price history
-python main.py historical   # align a news CSV (or the auto-generated mock) + label
-python main.py alpha        # pull Alpha Vantage news by date range + label
-python main.py train        # train the Random Forest and print the rules
-python main.py status       # dataset size, class balance, API usage
-```
+Large datasets are intentionally excluded from the repository and must be sourced or regenerated locally. The FNSPID price and news archive (about 30GB) goes in `FNSPID/` and is loaded by `fnspid.py`. Derived caches live under `data/` and are rebuilt by the ingestion scripts. SEC Form 345 insider data is pulled by `edgar345.py` directly from the SEC.
 
-## Commands
+API keys (Alpha Vantage, Gemini) live in `.env`, which is git-ignored. Copy `.env.example` to `.env` and fill in your own keys. The free Alpha Vantage tier is limited to about 25 requests per day per key.
 
-| Command | What it does | Needs |
-| --- | --- | --- |
-| `demo` | Offline synthetic run of the full pipeline | nothing |
-| `backtest` | Technical features + labels from price history | FNSPID or internet |
-| `evaluate` | Real out-of-sample test + 100 euro simulation across horizons | FNSPID |
-| `regime` | Stress test across bear/chop/bull years (saves regime_report.txt) | FNSPID |
-| `leaktest` | Leakage audit: purge, label permutation, non-overlap | FNSPID |
-| `fnspidnews` | Extract FNSPID news for the watchlist, align, label | FNSPID |
-| `historical` | Align news CSV at `HISTORICAL_NEWS_CSV` (mock if absent) | Gemini key (optional) |
-| `alpha` | Pull Alpha Vantage news, align, label | internet, AV key |
-| `yfnews` | Snapshot current yfinance headlines (forward seed) | internet |
-| `train` | Train Random Forest on `trades_log.csv` | nothing |
-| `status` | Show dataset and API-usage summary | nothing |
+## Research log
 
-Useful flags: `--tickers AAPL,BTC-USD`, `--synthetic` (force offline data),
-`--max-samples 500` (cap news rows per run).
+`data/strategy_log.md` is the full chronological record of every approach tried across 46 documented steps, including the reasoning, the results, and why each idea was kept or killed. It is the most complete account of the project and the honest source of the numbers above.
 
-## FNSPID offline workflow (recommended)
+## Disclaimer
 
-If you have the FNSPID dataset folder, the whole pipeline runs offline with no
-network and no API keys. Point `FNSPID_DIR` in `.env` at the folder. It provides:
-
-- per-ticker daily price history in `Stock_price/full_history/<TICKER>.csv`
-  (used automatically by `backtest` and `evaluate`),
-- a ~23GB news archive in `Stock_news/`, filtered per ticker by `fnspidnews`
-  using the free local word-counter (no Gemini, no rate limit).
-
-Recommended first run:
-
-```bash
-python main.py evaluate     # real out-of-sample test + 100 euro simulation
-```
-
-This needs no keys and answers the real question directly: trained on older data
-and tested on a held-out recent slice, does the model beat chance, and how would
-100 euro have done at the 1-day, 2-day, 1-week, and 2-week horizons.
-
-### Target scaling
-
-A single fixed target is wrong for multi-horizon work. +10% is impossible in a
-day and ordinary over two weeks, which makes short horizons all zeros. `evaluate`
-therefore scales the target with the square root of the horizon. With the
-defaults (`EVAL_TP_BASE=2.5`, `EVAL_SL_BASE=2.0`) the targets are roughly +2.5%
-at 1 day, +3.5% at 2 days, +5.6% at 1 week, and +7.9% at 2 weeks. Tune these in
-`.env`. For a stocks model keep them modest. For a crypto-only model you can push
-them much higher.
-
-### A note on early results
-
-On a six-year slice of large-cap stocks, trained through 2022 and tested on 2023,
-the model showed out-of-sample ROC-AUC around 0.77 to 0.79 and the 100 euro pot
-grew at the longer horizons. Treat this with heavy caution. It is a single test
-period, 2023 was a strong up-year, and no fees or slippage are modelled. It is
-leak-free and real, but it needs testing across bear and flat regimes before it
-means anything. This is the kind of claim the tool is built to check, not to
-trust on one run.
-
-## The dataset (`data/trades_log.csv`)
-
-Each row is one decision point on one ticker on one date.
-
-- **Identity:** `timestamp, asset_ticker, asset_category, source, entry_price`
-- **Technical features (always filled):** `ret_1d, ret_5d, ret_20d,
-  volatility_20d, rsi_14, dist_from_ma10/20/50_pct, ma20_above_ma50,
-  volume_ratio, shock_events_20d, gap_count_5d, day_of_week, month`
-- **News features (filled on news paths only):** `confident_word_count,
-  hesitant_word_count, shock_events_mentioned, news_volume_24h, news_sentiment,
-  av_sentiment_score`
-- **Label / paper-trade outcome:** `target_hit, exit_reason, days_to_exit,
-  exit_price, forward_max_return_pct, forward_min_return_pct,
-  final_pnl_percentage`
-
-Rows from different sources share this schema, so backtest rows (no news) and
-news rows stack into one table. The trainer fills missing news columns with 0.
-
-## Tuning
-
-Edit `.env` (see `.env.example`):
-
-- **Label rule.** `TAKE_PROFIT_PCT`, `STOP_LOSS_PCT`, `HORIZON_DAYS`. Defaults are
-  a reachable 10% / 7% / 5 days. Your original idea of +25% within 3 days is set
-  here too, but be warned it almost never triggers outside volatile crypto, which
-  leaves the dataset nearly all zeros and gives the model nothing to learn.
-- **Watchlist.** 20 diversified tickers across mega-cap tech, high-volatility
-  growth, defensive value, and crypto are built in (see `config.py`). Override
-  with `WATCHLIST=` in `.env`. `asset_category` is written as a feature so the
-  model can learn that the same number means different things per asset type.
-- **Model.** `GEMINI_MODEL` defaults to `gemini-3-flash` (the free multimodal
-  model as of mid-2026). Set it to whatever your key can access.
-
-## Honest limitations
-
-- This is a research and data-collection tool. It is **not financial advice** and
-  there is no live trading or money movement anywhere in it.
-- An LLM reading headlines or charts is not a reliable price predictor. The value
-  here is the *structured dataset*, plus the Random Forest's verdict on whether
-  any of these features actually carry signal. They may well not.
-- **Historical news is the hard part.** Free APIs do not serve point-in-time news
-  for arbitrary past dates. Workarounds: a downloaded Kaggle/FNSPID CSV (drop it
-  in and point `HISTORICAL_NEWS_CSV` at it), or Alpha Vantage's free tier (25
-  requests/day, 5/min, but ~1000 articles per call). Technical features and labels
-  have no such limit and backtest instantly over years.
-- Synthetic-fallback data is for offline testing only. Real signal needs real
-  price and news data, which means running it on a connected machine.
-
-## Getting enough data for Phase 2
-
-- `backtest` gives you thousands of technical-only rows immediately.
-- `alpha` and `historical` add the news-enriched rows, which are the unique part.
-- Run `historical`/`alpha`/`yfnews` once a day (about 20 to 30 Gemini calls,
-  far under the free cap). A month of daily runs yields roughly 600 to 900
-  news rows on top of the backtest base.
-- To automate, schedule `python main.py alpha && python main.py train` daily.
-
-## Next sources to add later
-
-`config.py` already routes any normalised `headline/date/stock` frame through the
-aligner, so adding a source is small. Candidates: **FNSPID** (1999 to 2023, free,
-export to CSV and drop in) and **GDELT** (2015 to present, free via BigQuery).
-#   T r a d i n g - a p p  
- 
+This is a research and backtesting framework. It is not financial advice, and it contains no live trading or movement of money. Backtested results are not indicative of future performance, and several of the headline numbers carry caveats (short windows, survivorship tilt in some equity backtests) that are stated explicitly in the research log. Do your own due diligence before risking capital.
