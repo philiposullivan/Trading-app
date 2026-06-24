@@ -1,0 +1,25 @@
+# Secrets - NEVER commit
+.env
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/
+
+# Large datasets, model artifacts and caches (regenerate locally; see README)
+FNSPID/
+models/
+/data/*
+!/data/strategy_log.md
+
+# Scratch / junk
+New Text Document.txt
+*.log
